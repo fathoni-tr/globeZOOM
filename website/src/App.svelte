@@ -1,7 +1,7 @@
 <script lang="ts">
   import { GlobeZoom, MAP_SAMPLES_MAX } from 'globe-zoom/svelte'
   import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
-  import { javaLand, places } from './places'
+  import { places } from './places'
 
   let selectedId = $state<string | null>(null)
   /** Place under the pointer (list row or globe dot): the globe zooms there. */
@@ -18,8 +18,6 @@
       markers={places}
       {focusId}
       interactive
-      land={javaLand}
-      landSize={0.009}
       start={{ lat: -7.3, lon: 110 }}
       mapSamples={MAP_SAMPLES_MAX}
       map={{ workerUrl, cartoKey: import.meta.env.VITE_CARTO_KEY }}
