@@ -10,6 +10,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json"
   },
   "dependencies": {
+    "@vercel/analytics": "^2.0.1",
     "globe-zoom": "workspace:*",
     "maplibre-gl": "^6.19.0"
   },
