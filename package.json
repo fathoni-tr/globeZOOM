@@ -41,7 +41,7 @@
   "scripts": {
     "build": "node scripts/build.js",
     "check": "tsc -p tsconfig.json --noEmit",
-    "dev": "pnpm build && pnpm --filter globe-zoom-site dev",
+    "dev": "pnpm --filter globe-zoom-site dev",
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {
