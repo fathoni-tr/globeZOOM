@@ -172,10 +172,15 @@ still turns, only slower and over a shorter arc.
 ```sh
 pnpm install
 pnpm build          # dist/: core, React wrapper, Svelte wrapper, types
-pnpm dev            # build, then run the demo in website/ (Vite + Svelte)
+pnpm dev            # builds the library, then runs the demo in website/ (Vite + Svelte)
 ```
 
 Put your CARTO key in `website/.env.local` as `VITE_CARTO_KEY` (see `website/.env.example`).
+
+## Contributing
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and follow the
+[Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Acknowledgment
 
