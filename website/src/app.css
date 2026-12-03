@@ -1,0 +1,29 @@
+:root {
+  --window: #111113;
+  --surface: #1c1c1e;
+  --label: #f5f5f7;
+  --label-2: #98989d;
+  --separator: #2c2c2e;
+  /* Theme the globe tooltips with the same tokens. */
+  --gz-surface: var(--surface);
+  --gz-label: var(--label);
+  --gz-label-2: var(--label-2);
+  --gz-separator: #38383a;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--window);
+  color: var(--label);
+  font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: inherit;
+}
