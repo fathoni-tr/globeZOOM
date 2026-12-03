@@ -1,4 +1,9 @@
-[![globe-zoom](card.png)](https://globezoomcore.vercel.app)
+
+
+https://github.com/user-attachments/assets/e349f18c-7b07-487e-8359-fbf44e9cded8
+
+
+
 
 <p align="center">A dotted WebGL globe that zooms into a place<br/>and hands off, without a pause, to a street map.</p>
 
