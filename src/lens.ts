@@ -1,0 +1,312 @@
+// Street-map lens on top of the globe, one continuous zoom with no pause:
+// in  — the globe zooms toward the marker; when it is almost done (`arrivedId`) the map
+//       appears at the globe's current view and keeps zooming at the same initial speed;
+// out — the map zooms out to the globe's scale and arrives at the same speed the globe
+//       starts zooming out with, then hands off (`hold(null)`) while fading.
+import type { GeoJSONSource, Map as MapLibreMap, StyleSpecification } from 'maplibre-gl'
+import { toCss, type RGB } from './color'
+import { FOCUS_ZOOM_RATE, mapZoomForScale } from './geo'
+import type { GlobeView, GlobeZoomMapOptions, MapLibreModule } from './types'
+
+export const CARTO_STYLE = {
+  light: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+  dark: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json',
+}
+
+export const DEFAULT_ATTRIBUTION =
+  '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors' +
+  ' · © <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>'
+
+const FADE_MS = 250
+const IN_MS = 1700
+const OUT_MS = 1100
+
+export interface LensMarker {
+  id: string
+  lat: number
+  lon: number
+  label?: string
+  sublabel?: string
+  color: RGB
+}
+
+export interface LensContext {
+  dark: boolean
+  markers(): LensMarker[]
+  /** Desired marker (hover / selected). */
+  focusId(): string | null
+  /** Marker the globe has fully zoomed into. */
+  arrivedId(): string | null
+  view(): GlobeView
+  size(): number
+  focusScale(): number
+  baseScale(): number
+  strokeColor(): string
+  /** Marker currently shown by the lens: the globe must stay centered on it. */
+  hold(id: string | null): void
+}
+
+export interface Lens {
+  /** Focus / arrival changed. */
+  sync(): void
+  /** Marker data changed. */
+  refresh(): void
+  /** Container may have become visible. */
+  resize(): void
+  destroy(): void
+}
+
+type GeoJSONSourceData = Parameters<GeoJSONSource['setData']>[0]
+
+export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx: LensContext): Lens {
+  const NEAR = options.zoom ?? 14
+  const el = document.createElement('div')
+  el.className = 'gz-lens'
+  el.setAttribute('aria-hidden', 'true')
+  const container = document.createElement('div')
+  container.className = 'gz-lens-map'
+  const tip = document.createElement('p')
+  tip.className = 'gz-tip'
+  tip.hidden = true
+  el.append(container, tip)
+  if (options.attribution !== false) {
+    const attrib = document.createElement('p')
+    attrib.className = 'gz-attrib'
+    attrib.innerHTML = options.attribution ?? DEFAULT_ATTRIBUTION
+    el.append(attrib)
+  }
+  root.append(el)
+
+  let map: MapLibreMap | null = null
+  let ready = false
+  let shown = false
+  let arrived = false
+  let currentId: string | null = null
+  let leaving = false
+  let prefetchedId: string | null = null
+  let timer = 0
+  let started = false
+  let disposed = false
+
+  const find = (id: string | null) => (id ? ctx.markers().find((m) => m.id === id) : undefined)
+
+  function render() {
+    el.classList.toggle('gz-shown', shown)
+    const current = find(currentId)
+    if (current && arrived && current.label) {
+      tip.hidden = false
+      tip.textContent = current.label
+      if (current.sublabel) {
+        const sub = document.createElement('span')
+        sub.className = 'gz-sub'
+        sub.textContent = ` · ${current.sublabel}`
+        tip.append(sub)
+      }
+    } else {
+      tip.hidden = true
+    }
+  }
+
+  const globeZoom = (lat: number, scale = ctx.focusScale()) =>
+    mapZoomForScale(lat, scale, container.clientWidth || ctx.size() || 800)
+
+  function geojson(): GeoJSONSourceData {
+    return {
+      type: 'FeatureCollection',
+      features: ctx.markers().map((m) => ({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [m.lon, m.lat] },
+        properties: { color: toCss(m.color), focus: m.id === currentId ? 1 : 0 },
+      })),
+    }
+  }
+
+  function refresh() {
+    if (ready) (map?.getSource('markers') as GeoJSONSource | undefined)?.setData(geojson())
+    render()
+  }
+
+  function addLayers(m: MapLibreMap) {
+    if (m.getSource('markers')) return
+    m.addSource('markers', { type: 'geojson', data: geojson() })
+    m.addLayer({
+      id: 'markers',
+      type: 'circle',
+      source: 'markers',
+      paint: {
+        'circle-color': ['get', 'color'],
+        'circle-radius': ['case', ['==', ['get', 'focus'], 1], 9, 6],
+        'circle-stroke-color': ctx.strokeColor(),
+        'circle-stroke-width': 2,
+      },
+    })
+  }
+
+  function setCurrent(id: string | null) {
+    currentId = id
+    refresh()
+  }
+
+  function flyIn(id: string) {
+    const t = find(id)
+    if (!map || !t) return
+    setCurrent(id)
+    ctx.hold(id)
+    arrived = false
+    render()
+    map.flyTo({ center: [t.lon, t.lat], zoom: NEAR, duration: 1600, curve: 1.4, essential: true })
+  }
+
+  /** Globe zoom speed (map zoom levels / second) at a remaining distance of `lnGap`. */
+  const globeSpeed = (lnGap: number) => (FOCUS_ZOOM_RATE * lnGap) / Math.LN2
+
+  function enter(id: string) {
+    const t = find(id)
+    const v = ctx.view()
+    if (!map || !t) return
+    leaving = false
+    clearTimeout(timer)
+    // Appear exactly at the globe's current view (center & scale) and keep zooming.
+    const z0 = globeZoom(v.lat, v.scale)
+    map.jumpTo({ center: [v.lon, v.lat], zoom: z0 })
+    setCurrent(id)
+    ctx.hold(id)
+    shown = true
+    arrived = false
+    render()
+    // Hermite: start with slope = globe speed, stop smoothly at NEAR.
+    const s0 = Math.min(2.5, ((v.speed / Math.LN2) * IN_MS) / 1000 / (NEAR - z0))
+    map.easeTo({
+      center: [t.lon, t.lat],
+      zoom: NEAR,
+      duration: IN_MS,
+      easing: (x) => s0 * x + (3 - 2 * s0) * x * x + (s0 - 2) * x ** 3,
+      essential: true,
+    })
+  }
+
+  function leave() {
+    const t = find(currentId)
+    if (!map || !t || leaving) return
+    leaving = true
+    arrived = false
+    render()
+    clearTimeout(timer)
+    map.stop()
+    const ratio = Math.log(ctx.focusScale() / ctx.baseScale())
+    // Reach the globe's scale with the globe's initial zoom-out speed, then hand off.
+    const z1 = globeZoom(t.lat)
+    const dz = Math.max(0.5, map.getZoom() - z1)
+    const s1 = Math.min(2.5, (globeSpeed(ratio) * OUT_MS) / 1000 / dz)
+    map.easeTo({
+      center: [t.lon, t.lat],
+      zoom: z1,
+      duration: OUT_MS,
+      easing: (x) => (3 - s1) * x * x + (s1 - 2) * x ** 3,
+      essential: true,
+    })
+    map.once('moveend', () => {
+      if (!leaving || !map) return
+      leaving = false
+      shown = false
+      render()
+      ctx.hold(null)
+      // While fading, keep zooming out along the globe's curve instead of freezing.
+      const k = (FOCUS_ZOOM_RATE * FADE_MS) / 1000
+      const drop = (ratio / Math.LN2) * (1 - Math.exp(-k))
+      map.easeTo({
+        zoom: map.getZoom() - drop,
+        duration: FADE_MS,
+        easing: (x) => (1 - Math.exp(-k * x)) / (1 - Math.exp(-k)),
+        essential: true,
+      })
+      timer = window.setTimeout(() => setCurrent(null), FADE_MS)
+    })
+  }
+
+  function sync() {
+    if (!ready || !map) return
+    const want = ctx.focusId()
+    const globeAt = ctx.arrivedId()
+    if (want && shown) {
+      // Already visible (or leaving): go straight to the new marker without the globe.
+      if (want !== currentId || leaving) {
+        leaving = false
+        clearTimeout(timer)
+        flyIn(want)
+      }
+    } else if (want && globeAt === want) {
+      enter(want)
+    } else if (want && want !== prefetchedId) {
+      // While the globe is still zooming: point the hidden map at the marker to preload tiles.
+      const t = find(want)
+      if (t) map.jumpTo({ center: [t.lon, t.lat], zoom: globeZoom(t.lat) })
+      prefetchedId = want
+    }
+    if (!want) {
+      prefetchedId = null
+      if (shown) leave()
+    }
+  }
+
+  async function start() {
+    if (started || disposed || container.clientWidth === 0) return
+    started = true
+    try {
+      const lib: MapLibreModule = await (options.load ?? (() => import('maplibre-gl')))()
+      if (disposed) return
+      if (options.workerUrl) lib.setWorkerUrl(options.workerUrl)
+      const carto = ctx.dark ? CARTO_STYLE.dark : CARTO_STYLE.light
+      const style: string | StyleSpecification =
+        options.style ??
+        (options.cartoKey ? `${carto}?key=${encodeURIComponent(options.cartoKey)}` : carto)
+      const m = new lib.Map({
+        container,
+        style,
+        center: [0, 0],
+        zoom: 2,
+        interactive: false,
+        attributionControl: false,
+        renderWorldCopies: false,
+      })
+      map = m
+      m.on('style.load', () => addLayers(m))
+      m.on('moveend', () => {
+        arrived = shown && !leaving && currentId !== null
+        render()
+      })
+      m.once('load', () => {
+        ready = true
+        refresh()
+        sync()
+      })
+    } catch {
+      // Offline / blocked: no lens, the globe keeps working.
+      started = false
+    }
+  }
+
+  // Loaded once the page settles so the first hover does not wait for the download.
+  let due = false
+  const delayTimer = window.setTimeout(() => {
+    due = true
+    void start()
+  }, options.delay ?? 400)
+
+  return {
+    sync,
+    refresh,
+    resize() {
+      // Hidden at first (e.g. `display: none` on small screens): load once it shows up.
+      if (due && !started) void start()
+    },
+    destroy() {
+      disposed = true
+      clearTimeout(delayTimer)
+      clearTimeout(timer)
+      map?.remove()
+      map = null
+      el.remove()
+    },
+  }
+}
