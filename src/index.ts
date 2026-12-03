@@ -32,6 +32,8 @@ export { CARTO_STYLE, DEFAULT_ATTRIBUTION } from './lens'
 
 const RAD = Math.PI / 180
 const THETA_MAX = 1.35
+/** Size of the dots covering cobe's Antarctica (`hideSouthPole`). */
+const SOUTH_POLE_DOT = 0.013
 const easeInOut = (k: number) => (k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2)
 const easeOut = (k: number) => 1 - (1 - k) ** 3
 
@@ -186,8 +188,9 @@ export function createGlobeZoom(container: HTMLElement, options: GlobeZoomOption
   function buildStaticDots() {
     staticDots = []
     if (o.hideSouthPole) {
+      // Fixed size (not tied to `landSize`) so the cover never shows gaps.
       for (const location of fibonacciCap(-61, 150000)) {
-        staticDots.push({ location, size: o.landSize * 1.3, color: o.oceanColor })
+        staticDots.push({ location, size: SOUTH_POLE_DOT, color: o.oceanColor })
       }
     }
     for (const [lat, lon] of o.land) {

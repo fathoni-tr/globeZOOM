@@ -121,7 +121,7 @@ inline arrays and callbacks are fine. A `ref` / `bind:this` exposes `view()`.
 | `markerSize` | `0.016` | cobe marker size. Markers keep their on-screen size while zooming. |
 | `mapSamples` | `16000` | Land dot density, clamped to `MAP_SAMPLES_MAX` (32000). |
 | `land`, `landSize` | `[]`, `0.01` | Extra land dots `[lat, lon]`, e.g. from `landDots(polygons)`. |
-| `hideSouthPole` | `false` | Cover cobe's Antarctica, which turns into dotted lines when tilted. |
+| `hideSouthPole` | `false` | Cover cobe's Antarctica, which turns into dotted lines when tilted. The cover can show as a dark cap at the rim, so it suits globes cropped at the bottom. |
 | `mask` | `true` | Soft circular edge so a zoomed globe or map never shows a square canvas. |
 | `baseColor`, `markerColor`, `glowColor`, `landColor`, `oceanColor`, `diffuse`, `mapBrightness` | theme | cobe look. |
 | `maxDpr` | `1.5` | Device pixel ratio cap (cobe's shader is heavy). |
