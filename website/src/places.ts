@@ -10,15 +10,15 @@ const STATUS_COLOR: Record<Status, string> = {
 
 const PLACES: [id: string, name: string, lat: number, lon: number, status: Status][] = [
   ['jkt', 'Jakarta', -6.2088, 106.8456, 'Online'],
-  ['bdg', 'Bandung', -6.9175, 107.6191, 'Online'],
-  ['smg', 'Semarang', -6.9667, 110.4167, 'Degraded'],
-  ['yog', 'Yogyakarta', -7.7956, 110.3695, 'Online'],
-  ['sby', 'Surabaya', -7.2575, 112.7521, 'Offline'],
-  ['dps', 'Denpasar', -8.6705, 115.2126, 'Online'],
   ['sin', 'Singapore', 1.3521, 103.8198, 'Online'],
   ['tyo', 'Tokyo', 35.6762, 139.6503, 'Degraded'],
+  ['sel', 'Seoul', 37.5665, 126.978, 'Online'],
   ['syd', 'Sydney', -33.8688, 151.2093, 'Online'],
+  ['bom', 'Mumbai', 19.076, 72.8777, 'Offline'],
+  ['dxb', 'Dubai', 25.2048, 55.2708, 'Online'],
+  ['cai', 'Cairo', 30.0444, 31.2357, 'Degraded'],
   ['lon', 'London', 51.5074, -0.1278, 'Online'],
+  ['sao', 'São Paulo', -23.5505, -46.6333, 'Online'],
   ['nyc', 'New York', 40.7128, -74.006, 'Offline'],
   ['sfo', 'San Francisco', 37.7595, -122.4367, 'Online'],
 ]
