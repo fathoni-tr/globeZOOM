@@ -1,10 +1,14 @@
-[![globe-zoom](card.png)](#quick-start)
+[![globe-zoom](card.png)](https://globezoomcore.vercel.app)
 
 <p align="center">A dotted WebGL globe that zooms into a place<br/>and hands off, without a pause, to a street map.</p>
 
 <p align="center">Vanilla TS core, plus Svelte 5 and React wrappers.</p>
 
 ---
+
+- [**Demo**](https://globezoomcore.vercel.app): hover a city to zoom from the globe down to its streets.
+
+## How it works
 
 - Hover or select a marker: the globe rotates it to the center and zooms in at a constant speed.
 - Right before the zoom ends, a [MapLibre](https://maplibre.org) street map appears at exactly the
