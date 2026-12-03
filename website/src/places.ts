@@ -47,4 +47,5 @@ const JAVA: Ring = [
 const MADURA: Ring = [[112.7, -6.95], [114.1, -6.85], [114.1, -7.2], [112.8, -7.2]]
 const BALI: Ring = [[114.45, -8.1], [115.2, -8.05], [115.7, -8.35], [115.2, -8.85], [114.5, -8.45]]
 
-export const javaLand = landDots([JAVA, MADURA, BALI])
+// Spacing close to cobe's own dots (~1.1° at MAP_SAMPLES_MAX) so Java looks like the rest of the map.
+export const javaLand = landDots([JAVA, MADURA, BALI], 0.8)
