@@ -1,6 +1,7 @@
 <script lang="ts">
   import { GlobeZoom, MAP_SAMPLES_MAX } from 'globe-zoom/svelte'
   import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
+  import InstallBar from './InstallBar.svelte'
   import { places } from './places'
 
   let selectedId = $state<string | null>(null)
@@ -35,7 +36,7 @@
           A dotted WebGL globe that zooms into a place and hands off, without a pause, to a street
           map. Hover a place below or a dot on the globe.
         </p>
-        <pre><code>pnpm add globe-zoom</code></pre>
+        <InstallBar command="pnpm add globe-zoom" repo="fathoni-tr/globeZOOM" />
       </header>
 
       <ul aria-label="Places">
@@ -115,15 +116,6 @@
   .lead {
     color: var(--label-2);
     max-width: 34ch;
-  }
-  pre {
-    display: inline-block;
-    margin: 0.5rem 0 2rem;
-    padding: 0.5rem 0.75rem;
-    border: 1px solid var(--separator);
-    border-radius: 0.5rem;
-    background: var(--surface);
-    font-size: 0.875rem;
   }
   ul {
     margin: 0;
