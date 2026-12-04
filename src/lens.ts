@@ -23,19 +23,22 @@ const FADE_MS = 250
 const IN_MS = 2200
 const OUT_MS = 1100
 /** Map-to-map flight between two markers (zoom out, pan, zoom back in). */
-const FLY_MS = 3000
+const FLY_MS = 4500
 /**
  * How far the flight zooms out (MapLibre `curve`, default 1.42). Higher = further out, so the
  * pan between the two markers covers fewer pixels and reads slower.
  */
 const FLY_CURVE = 1.9
-/** Share of the flight spent accelerating (start) and decelerating (end). */
-const FLY_RAMP_IN = 0.3
-const FLY_RAMP_OUT = 0.4
+/**
+ * Share of the flight spent accelerating (start, mostly the zoom-out) and decelerating (end,
+ * mostly the zoom-in): long, slow ends give the tiles of each level time to load.
+ */
+const FLY_RAMP_IN = 0.35
+const FLY_RAMP_OUT = 0.45
 
 /**
  * Ease in-out with a flat middle: smooth (cosine) acceleration, a constant cruise speed, then
- * a long smooth deceleration. The cruise — where the pan happens — peaks at only ~1.5× the
+ * a long smooth deceleration. The cruise — where the pan happens — peaks at only ~1.7× the
  * average speed (a cubic ease-in-out peaks at 3×), and the slow tail leaves time for the
  * destination tiles to load and render before the zoom settles.
  */
