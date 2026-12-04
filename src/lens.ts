@@ -18,8 +18,16 @@ export const DEFAULT_ATTRIBUTION =
   ' · © <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>'
 
 const FADE_MS = 250
-const IN_MS = 1700
+const IN_MS = 2200
 const OUT_MS = 1100
+/** Map-to-map flight between two markers (zoom out, pan, zoom back in). */
+const FLY_MS = 2600
+
+/**
+ * Cubic ease-in-out. The slow tail at the end of a flight leaves time for the destination
+ * tiles to load and render, so the street map is complete by the time the zoom settles.
+ */
+const easeInOut = (x: number) => (x < 0.5 ? 4 * x ** 3 : 1 - (-2 * x + 2) ** 3 / 2)
 
 export interface LensMarker {
   id: string
@@ -154,7 +162,14 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
     ctx.hold(id)
     arrived = false
     render()
-    map.flyTo({ center: [t.lon, t.lat], zoom: NEAR, duration: 1600, curve: 1.4, essential: true })
+    map.flyTo({
+      center: [t.lon, t.lat],
+      zoom: NEAR,
+      duration: FLY_MS,
+      curve: 1.4,
+      easing: easeInOut,
+      essential: true,
+    })
   }
 
   /** Globe zoom speed (map zoom levels / second) at a remaining distance of `lnGap`. */
@@ -268,6 +283,9 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
         interactive: false,
         attributionControl: false,
         renderWorldCopies: false,
+        // Keep loading the coarser tiles passed while zooming in: they fill the view as
+        // fallbacks instead of leaving blank patches until the final zoom level arrives.
+        cancelPendingTileRequestsWhileZooming: false,
       })
       map = m
       m.on('style.load', () => addLayers(m))
