@@ -1,8 +1,10 @@
 // Street-map lens on top of the globe, one continuous zoom with no pause:
 // in  — the globe zooms toward the marker; when it is almost done (`arrivedId`) the map
 //       appears at the globe's current view and keeps zooming at the same initial speed;
-// out — the map hands off at once (`hold(null)`): it dissolves while zooming out a little,
-//       and the globe, centered on the marker underneath, zooms out from there.
+// out — the map zooms out to the globe's scale and arrives at the same speed the globe
+//       starts zooming out with, then hands off (`hold(null)`) while fading. The tiles for
+//       that zoom-out are prefetched while the map rests on the marker, so it never shows
+//       the empty (black) background on the way out.
 import type { GeoJSONSource, Map as MapLibreMap, StyleSpecification } from 'maplibre-gl'
 import { toCss, type RGB } from './color'
 import { FOCUS_ZOOM_RATE, mapZoomForScale } from './geo'
@@ -17,11 +19,14 @@ export const DEFAULT_ATTRIBUTION =
   '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors' +
   ' · © <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>'
 
+const FADE_MS = 250
 const IN_MS = 2200
-/** Zoom-out: the street map dissolves into the globe over this time… */
-const OUT_FADE_MS = 400
-/** …while zooming out this many levels (stays within the tiles it has loaded). */
-const OUT_DROP = 1
+/** Street-map zoom-out down to the globe's scale before the globe takes over. */
+const OUT_MS = 1300
+/** Speed of the zoom-out (share of normal) while the tiles of the current level load… */
+const OUT_WAIT_RATE = 0.08
+/** …but never waiting longer than this in total (offline, slow network). */
+const OUT_MAX_MS = 3000
 /** Map-to-map flight between two markers (zoom out, pan, zoom back in). */
 const FLY_MS = 3000
 /**
@@ -180,6 +185,7 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
   function flyIn(id: string) {
     const t = find(id)
     if (!map || !t) return
+    cancelOut()
     setCurrent(id)
     ctx.hold(id)
     arrived = false
@@ -200,7 +206,7 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
     if (!map || !t) return
     leaving = false
     clearTimeout(timer)
-    el.style.transitionDuration = ''
+    cancelOut()
     // Appear exactly at the globe's current view (center & scale) and keep zooming.
     const z0 = globeZoom(v.lat, v.scale)
     map.jumpTo({ center: [v.lon, v.lat], zoom: z0 })
@@ -220,50 +226,172 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
     })
   }
 
+  /** Globe zoom speed (map zoom levels / second) at a remaining distance of `lnGap`. */
+  const globeSpeed = (lnGap: number) => (FOCUS_ZOOM_RATE * lnGap) / Math.LN2
+
   function leave() {
     const t = find(currentId)
     if (!map || !t || leaving) return
     leaving = true
     arrived = false
+    render()
     clearTimeout(timer)
     map.stop()
-    // Hand off right away instead of zooming the street map all the way out: MapLibre only
-    // holds tiles for the levels it actually rendered, so zooming out from street level shows
-    // the empty (black) background until each coarser level loads. The globe, still centered
-    // on the marker, starts zooming out underneath while the map dissolves, zooming out only
-    // as far as its loaded tiles reach.
-    shown = false
-    el.style.transitionDuration = `${OUT_FADE_MS}ms`
-    render()
-    ctx.hold(null)
-    const k = (FOCUS_ZOOM_RATE * OUT_FADE_MS) / 1000
-    map.easeTo({
-      center: [t.lon, t.lat],
-      zoom: map.getZoom() - OUT_DROP,
-      duration: OUT_FADE_MS,
-      // Same shape as the globe's zoom-out (fast start, easing off).
-      easing: (x) => (1 - Math.exp(-k * x)) / (1 - Math.exp(-k)),
-      essential: true,
-    })
-    timer = window.setTimeout(() => {
+    cancelOut()
+    const ratio = Math.log(ctx.focusScale() / ctx.baseScale())
+    // Reach the globe's scale with the globe's initial zoom-out speed, then hand off.
+    const z0 = map.getZoom()
+    const c0 = map.getCenter()
+    const z1 = globeZoom(t.lat)
+    const dz = Math.max(0.5, z0 - z1)
+    const s1 = Math.min(2.5, (globeSpeed(ratio) * OUT_MS) / 1000 / dz)
+    const ease = (x: number) => (3 - s1) * x * x + (s1 - 2) * x ** 3
+    // Driven frame by frame instead of `easeTo` so it can wait for tiles: while the level the
+    // view has just reached is still loading, the zoom-out slows to a crawl (smoothly), then
+    // picks up again — so the street map never shows empty (black) areas on the way out.
+    const begin = performance.now()
+    let last = begin
+    let progress = 0
+    let rate = 1
+    const step = (now: number) => {
+      if (!map || !leaving) return
+      const dt = Math.min(0.05, (now - last) / 1000)
+      last = now
+      const ready = tilesLoaded() || now - begin > OUT_MAX_MS
+      rate += ((ready ? 1 : OUT_WAIT_RATE) - rate) * (1 - Math.exp(-dt * 12))
+      progress = Math.min(1, progress + (dt * 1000 * rate) / OUT_MS)
+      const k = ease(progress)
+      map.jumpTo({
+        center: [c0.lng + (t.lon - c0.lng) * k, c0.lat + (t.lat - c0.lat) * k],
+        zoom: z0 + (z1 - z0) * k,
+      })
+      if (progress < 1) outRaf = requestAnimationFrame(step)
+      else handOff()
+    }
+    outRaf = requestAnimationFrame(step)
+
+    function handOff() {
+      outRaf = 0
+      if (!leaving || !map) return
       leaving = false
-      setCurrent(null)
-    }, OUT_FADE_MS)
+      shown = false
+      render()
+      ctx.hold(null)
+      // While fading, keep zooming out along the globe's curve instead of freezing.
+      const k = (FOCUS_ZOOM_RATE * FADE_MS) / 1000
+      const drop = (ratio / Math.LN2) * (1 - Math.exp(-k))
+      map.easeTo({
+        zoom: map.getZoom() - drop,
+        duration: FADE_MS,
+        easing: (x) => (1 - Math.exp(-k * x)) / (1 - Math.exp(-k)),
+        essential: true,
+      })
+      timer = window.setTimeout(() => setCurrent(null), FADE_MS)
+    }
+  }
+
+  let outRaf = 0
+  function cancelOut() {
+    cancelAnimationFrame(outRaf)
+    outRaf = 0
+  }
+
+  /** Vector (basemap) sources of the style, read once it has loaded. */
+  let vectorIds: string[] = []
+  function tilesLoaded(): boolean {
+    if (!map) return true
+    return vectorIds.every((id) => {
+      try {
+        return map!.isSourceLoaded(id)
+      } catch {
+        return true
+      }
+    })
+  }
+
+  // ---- Zoom-out prefetch ---------------------------------------------------------------------
+  // MapLibre only keeps the tiles of the levels it is showing, so the coarser levels passed on
+  // the way out (z13 … the globe's scale) are not loaded when the zoom-out starts, and their
+  // area shows the style's empty (black) background for a moment. While the map rests on a
+  // marker, download those tiles into the browser's HTTP cache (CARTO tiles are cacheable), so
+  // the zoom-out only has to read them back.
+  const PREFETCH_PARALLEL = 4
+  const fetched = new Set<string>()
+  let prefetchAbort: AbortController | null = null
+
+  function zoomOutTiles(lat: number, lon: number): string[] {
+    if (!map) return []
+    const w = container.clientWidth || ctx.size() || 800
+    const h = container.clientHeight || w
+    const top = Math.floor(map.getZoom()) - 1
+    const low = Math.max(0, Math.floor(globeZoom(lat)) - 1)
+    const urls: string[] = []
+    for (const [id, spec] of Object.entries(map.getStyle()?.sources ?? {})) {
+      if (spec.type !== 'vector') continue
+      const source = map.getSource(id) as { tiles?: string[]; maxzoom?: number } | undefined
+      const templates = source?.tiles ?? ('tiles' in spec ? spec.tiles : undefined)
+      if (!templates?.length) continue
+      const scheme = 'scheme' in spec ? spec.scheme : undefined
+      const maxzoom = source?.maxzoom ?? ('maxzoom' in spec ? spec.maxzoom : undefined) ?? 22
+      // From the first level below the current one down to just under the handoff scale.
+      for (let z = Math.min(top, maxzoom); z >= low; z--) {
+        const n = 2 ** z
+        const r = (lat * Math.PI) / 180
+        const cx = ((lon + 180) / 360) * n
+        const cy = ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n
+        // Widest view at this tile level: at map zoom `z`, one tile = 512 px.
+        const hx = w / 512 / 2
+        const hy = h / 512 / 2
+        for (let y = Math.max(0, Math.floor(cy - hy)); y <= Math.min(n - 1, Math.floor(cy + hy)); y++) {
+          for (let x = Math.floor(cx - hx); x <= Math.floor(cx + hx); x++) {
+            const wx = ((x % n) + n) % n
+            const ty = scheme === 'tms' ? n - 1 - y : y
+            // Same template MapLibre picks for this tile, so the cache entry matches.
+            const url = templates[(wx + ty) % templates.length]
+              .replace('{z}', String(z))
+              .replace('{x}', String(wx))
+              .replace('{y}', String(ty))
+            if (!/\{[a-z]+\}/i.test(url)) urls.push(url)
+          }
+        }
+      }
+    }
+    return urls
+  }
+
+  function prefetchOut(id: string) {
+    const t = find(id)
+    if (!t) return
+    prefetchAbort?.abort()
+    const ctrl = new AbortController()
+    prefetchAbort = ctrl
+    const queue = zoomOutTiles(t.lat, t.lon).filter((u) => !fetched.has(u))
+    const worker = async () => {
+      for (let url = queue.shift(); url && !ctrl.signal.aborted; url = queue.shift()) {
+        try {
+          const res = await fetch(url, { signal: ctrl.signal })
+          // Read the body so the response is fully stored in the cache.
+          if (res.ok) await res.arrayBuffer()
+          fetched.add(url)
+        } catch {
+          // Aborted or offline: MapLibre loads the tile itself when needed.
+        }
+      }
+    }
+    for (let i = 0; i < PREFETCH_PARALLEL; i++) void worker()
   }
 
   function sync() {
     if (!ready || !map) return
     const want = ctx.focusId()
     const globeAt = ctx.arrivedId()
-    if (want && (shown || leaving)) {
-      // Already visible, or still fading out (moving between two list rows passes through
-      // "no focus" for an instant): bring the map back and fly to the new marker — zooming
-      // out and in again — without going through the globe.
+    if (want && shown) {
+      // Already visible, or zooming out (moving between two list rows passes through "no
+      // focus" for an instant): fly to the new marker — zooming out and in again — without
+      // going through the globe.
       if (want !== currentId || leaving) {
         leaving = false
         clearTimeout(timer)
-        shown = true
-        el.style.transitionDuration = ''
         flyIn(want)
       }
     } else if (want && globeAt === want) {
@@ -308,8 +436,12 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
       m.on('moveend', () => {
         arrived = shown && !leaving && currentId !== null
         render()
+        if (arrived && currentId) prefetchOut(currentId)
       })
       m.once('load', () => {
+        vectorIds = Object.entries(m.getStyle()?.sources ?? {})
+          .filter(([, s]) => s.type === 'vector')
+          .map(([id]) => id)
         ready = true
         refresh()
         sync()
@@ -338,6 +470,8 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
       disposed = true
       clearTimeout(delayTimer)
       clearTimeout(timer)
+      prefetchAbort?.abort()
+      cancelOut()
       map?.remove()
       map = null
       el.remove()
