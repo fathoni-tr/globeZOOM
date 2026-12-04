@@ -1,8 +1,8 @@
 // Street-map lens on top of the globe, one continuous zoom with no pause:
 // in  — the globe zooms toward the marker; when it is almost done (`arrivedId`) the map
 //       appears at the globe's current view and keeps zooming at the same initial speed;
-// out — the map zooms out to the globe's scale and arrives at the same speed the globe
-//       starts zooming out with, then hands off (`hold(null)`) while fading.
+// out — the map hands off at once (`hold(null)`): it dissolves while zooming out a little,
+//       and the globe, centered on the marker underneath, zooms out from there.
 import type { GeoJSONSource, Map as MapLibreMap, StyleSpecification } from 'maplibre-gl'
 import { toCss, type RGB } from './color'
 import { FOCUS_ZOOM_RATE, mapZoomForScale } from './geo'
@@ -17,17 +17,39 @@ export const DEFAULT_ATTRIBUTION =
   '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors' +
   ' · © <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>'
 
-const FADE_MS = 250
 const IN_MS = 2200
-const OUT_MS = 1100
+/** Zoom-out: the street map dissolves into the globe over this time… */
+const OUT_FADE_MS = 400
+/** …while zooming out this many levels (stays within the tiles it has loaded). */
+const OUT_DROP = 1
 /** Map-to-map flight between two markers (zoom out, pan, zoom back in). */
-const FLY_MS = 2600
+const FLY_MS = 3000
+/**
+ * How far the flight zooms out (MapLibre `curve`, default 1.42). Higher = further out, so the
+ * pan between the two markers covers fewer pixels and reads slower.
+ */
+const FLY_CURVE = 1.9
+/** Share of the flight spent accelerating (start) and decelerating (end). */
+const FLY_RAMP_IN = 0.3
+const FLY_RAMP_OUT = 0.4
 
 /**
- * Cubic ease-in-out. The slow tail at the end of a flight leaves time for the destination
- * tiles to load and render, so the street map is complete by the time the zoom settles.
+ * Ease in-out with a flat middle: smooth (cosine) acceleration, a constant cruise speed, then
+ * a long smooth deceleration. The cruise — where the pan happens — peaks at only ~1.5× the
+ * average speed (a cubic ease-in-out peaks at 3×), and the slow tail leaves time for the
+ * destination tiles to load and render before the zoom settles.
  */
-const easeInOut = (x: number) => (x < 0.5 ? 4 * x ** 3 : 1 - (-2 * x + 2) ** 3 / 2)
+function easeFlight(x: number): number {
+  const a = FLY_RAMP_IN
+  const b = FLY_RAMP_OUT
+  const v = 1 / (1 - (a + b) / 2)
+  if (x <= 0) return 0
+  if (x >= 1) return 1
+  if (x < a) return v * (x / 2 - (a / (2 * Math.PI)) * Math.sin((Math.PI * x) / a))
+  if (x <= 1 - b) return v * (a / 2 + (x - a))
+  const r = 1 - x
+  return 1 - v * (r / 2 - (b / (2 * Math.PI)) * Math.sin((Math.PI * r) / b))
+}
 
 export interface LensMarker {
   id: string
@@ -166,14 +188,11 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
       center: [t.lon, t.lat],
       zoom: NEAR,
       duration: FLY_MS,
-      curve: 1.4,
-      easing: easeInOut,
+      curve: FLY_CURVE,
+      easing: easeFlight,
       essential: true,
     })
   }
-
-  /** Globe zoom speed (map zoom levels / second) at a remaining distance of `lnGap`. */
-  const globeSpeed = (lnGap: number) => (FOCUS_ZOOM_RATE * lnGap) / Math.LN2
 
   function enter(id: string) {
     const t = find(id)
@@ -181,6 +200,7 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
     if (!map || !t) return
     leaving = false
     clearTimeout(timer)
+    el.style.transitionDuration = ''
     // Appear exactly at the globe's current view (center & scale) and keep zooming.
     const z0 = globeZoom(v.lat, v.scale)
     map.jumpTo({ center: [v.lon, v.lat], zoom: z0 })
@@ -205,38 +225,32 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
     if (!map || !t || leaving) return
     leaving = true
     arrived = false
-    render()
     clearTimeout(timer)
     map.stop()
-    const ratio = Math.log(ctx.focusScale() / ctx.baseScale())
-    // Reach the globe's scale with the globe's initial zoom-out speed, then hand off.
-    const z1 = globeZoom(t.lat)
-    const dz = Math.max(0.5, map.getZoom() - z1)
-    const s1 = Math.min(2.5, (globeSpeed(ratio) * OUT_MS) / 1000 / dz)
+    // Hand off right away instead of zooming the street map all the way out: MapLibre only
+    // holds tiles for the levels it actually rendered, so zooming out from street level shows
+    // the empty (black) background until each coarser level loads. The globe, still centered
+    // on the marker, starts zooming out underneath while the map dissolves, zooming out only
+    // as far as its loaded tiles reach.
+    shown = false
+    el.style.transitionDuration = `${OUT_FADE_MS}ms`
+    render()
+    ctx.hold(null)
+    const k = (FOCUS_ZOOM_RATE * OUT_FADE_MS) / 1000
     map.easeTo({
       center: [t.lon, t.lat],
-      zoom: z1,
-      duration: OUT_MS,
-      easing: (x) => (3 - s1) * x * x + (s1 - 2) * x ** 3,
+      zoom: map.getZoom() - OUT_DROP,
+      duration: OUT_FADE_MS,
+      // Same shape as the globe's zoom-out (fast start, easing off).
+      easing: (x) => (1 - Math.exp(-k * x)) / (1 - Math.exp(-k)),
       essential: true,
     })
-    map.once('moveend', () => {
-      if (!leaving || !map) return
+    timer = window.setTimeout(() => {
       leaving = false
-      shown = false
-      render()
-      ctx.hold(null)
-      // While fading, keep zooming out along the globe's curve instead of freezing.
-      const k = (FOCUS_ZOOM_RATE * FADE_MS) / 1000
-      const drop = (ratio / Math.LN2) * (1 - Math.exp(-k))
-      map.easeTo({
-        zoom: map.getZoom() - drop,
-        duration: FADE_MS,
-        easing: (x) => (1 - Math.exp(-k * x)) / (1 - Math.exp(-k)),
-        essential: true,
-      })
-      timer = window.setTimeout(() => setCurrent(null), FADE_MS)
-    })
+      setCurrent(null)
+      // A marker hovered during the fade: preload it now that the map is hidden.
+      sync()
+    }, OUT_FADE_MS)
   }
 
   function sync() {
@@ -252,7 +266,7 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
       }
     } else if (want && globeAt === want) {
       enter(want)
-    } else if (want && want !== prefetchedId) {
+    } else if (want && want !== prefetchedId && !leaving) {
       // While the globe is still zooming: point the hidden map at the marker to preload tiles.
       const t = find(want)
       if (t) map.jumpTo({ center: [t.lon, t.lat], zoom: globeZoom(t.lat) })
