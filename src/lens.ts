@@ -248,8 +248,6 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
     timer = window.setTimeout(() => {
       leaving = false
       setCurrent(null)
-      // A marker hovered during the fade: preload it now that the map is hidden.
-      sync()
     }, OUT_FADE_MS)
   }
 
@@ -257,16 +255,20 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
     if (!ready || !map) return
     const want = ctx.focusId()
     const globeAt = ctx.arrivedId()
-    if (want && shown) {
-      // Already visible (or leaving): go straight to the new marker without the globe.
+    if (want && (shown || leaving)) {
+      // Already visible, or still fading out (moving between two list rows passes through
+      // "no focus" for an instant): bring the map back and fly to the new marker — zooming
+      // out and in again — without going through the globe.
       if (want !== currentId || leaving) {
         leaving = false
         clearTimeout(timer)
+        shown = true
+        el.style.transitionDuration = ''
         flyIn(want)
       }
     } else if (want && globeAt === want) {
       enter(want)
-    } else if (want && want !== prefetchedId && !leaving) {
+    } else if (want && want !== prefetchedId) {
       // While the globe is still zooming: point the hidden map at the marker to preload tiles.
       const t = find(want)
       if (t) map.jumpTo({ center: [t.lon, t.lat], zoom: globeZoom(t.lat) })

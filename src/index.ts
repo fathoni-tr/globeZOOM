@@ -34,6 +34,12 @@ const RAD = Math.PI / 180
 const THETA_MAX = 1.35
 /** Size of the dots covering cobe's Antarctica (`hideSouthPole`). */
 const SOUTH_POLE_DOT = 0.013
+/**
+ * While travelling to a focused marker, the zoom is capped at `TRAVEL_VIEW / distance`
+ * (radians): the visible half-angle at scale `s` is about 1.25 / s, so this keeps the marker
+ * comfortably inside the view.
+ */
+const TRAVEL_VIEW = 1
 const easeInOut = (k: number) => (k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2)
 const easeOut = (k: number) => 1 - (1 - k) ** 3
 
@@ -376,6 +382,22 @@ export function createGlobeZoom(container: HTMLElement, options: GlobeZoomOption
   })
   ro.observe(root)
 
+  /**
+   * Zoom to aim for while heading to `t`: `focusScale` once centered, but when the marker is
+   * still far from the center (e.g. switching focus while zoomed in) only as far as keeps it
+   * in view, so the globe zooms out, travels, and zooms back in instead of sliding across
+   * at full zoom.
+   */
+  function focusGoal(t: { lat: number; lon: number }): number {
+    const c = centerOf(phi, theta)
+    const a = c.lat * RAD
+    const b = t.lat * RAD
+    const cos =
+      Math.sin(a) * Math.sin(b) + Math.cos(a) * Math.cos(b) * Math.cos((t.lon - c.lon) * RAD)
+    const d = Math.acos(Math.max(-1, Math.min(1, cos)))
+    return d < 1e-6 ? o.focusScale : Math.min(o.focusScale, Math.max(o.scale, TRAVEL_VIEW / d))
+  }
+
   // ---- Frame loop --------------------------------------------------------------------------
   let raf = 0
   let last = performance.now()
@@ -391,7 +413,7 @@ export function createGlobeZoom(container: HTMLElement, options: GlobeZoomOption
     if (!intro) {
       // Zoom into the focused marker, back out when the focus goes away. Interpolated in log
       // space so the zoom rate feels even (not fast at first, then crawling).
-      const lg = Math.log(target ? o.focusScale : o.scale)
+      const lg = Math.log(target ? focusGoal(target) : o.scale)
       const lz = Math.log(zoom)
       const gap = lg - lz
       if (Math.abs(gap) > 1e-3) {
