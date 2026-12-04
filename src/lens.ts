@@ -3,7 +3,7 @@
 //       appears at the globe's current view and keeps zooming at the same initial speed;
 // out — the map zooms out to the globe's scale and arrives at the same speed the globe
 //       starts zooming out with, then hands off (`hold(null)`) while fading. The tiles for
-//       that zoom-out are prefetched while the map rests on the marker, so it never shows
+//       that zoom-out are prefetched while the map rests on the marker, so it does not show
 //       the empty (black) background on the way out.
 import type { GeoJSONSource, Map as MapLibreMap, StyleSpecification } from 'maplibre-gl'
 import { toCss, type RGB } from './color'
@@ -21,12 +21,7 @@ export const DEFAULT_ATTRIBUTION =
 
 const FADE_MS = 250
 const IN_MS = 2200
-/** Street-map zoom-out down to the globe's scale before the globe takes over. */
-const OUT_MS = 1300
-/** Speed of the zoom-out (share of normal) while the tiles of the current level load… */
-const OUT_WAIT_RATE = 0.08
-/** …but never waiting longer than this in total (offline, slow network). */
-const OUT_MAX_MS = 3000
+const OUT_MS = 1100
 /** Map-to-map flight between two markers (zoom out, pan, zoom back in). */
 const FLY_MS = 3000
 /**
@@ -185,7 +180,6 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
   function flyIn(id: string) {
     const t = find(id)
     if (!map || !t) return
-    cancelOut()
     setCurrent(id)
     ctx.hold(id)
     arrived = false
@@ -200,13 +194,15 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
     })
   }
 
+  /** Globe zoom speed (map zoom levels / second) at a remaining distance of `lnGap`. */
+  const globeSpeed = (lnGap: number) => (FOCUS_ZOOM_RATE * lnGap) / Math.LN2
+
   function enter(id: string) {
     const t = find(id)
     const v = ctx.view()
     if (!map || !t) return
     leaving = false
     clearTimeout(timer)
-    cancelOut()
     // Appear exactly at the globe's current view (center & scale) and keep zooming.
     const z0 = globeZoom(v.lat, v.scale)
     map.jumpTo({ center: [v.lon, v.lat], zoom: z0 })
@@ -226,9 +222,6 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
     })
   }
 
-  /** Globe zoom speed (map zoom levels / second) at a remaining distance of `lnGap`. */
-  const globeSpeed = (lnGap: number) => (FOCUS_ZOOM_RATE * lnGap) / Math.LN2
-
   function leave() {
     const t = find(currentId)
     if (!map || !t || leaving) return
@@ -237,41 +230,19 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
     render()
     clearTimeout(timer)
     map.stop()
-    cancelOut()
     const ratio = Math.log(ctx.focusScale() / ctx.baseScale())
     // Reach the globe's scale with the globe's initial zoom-out speed, then hand off.
-    const z0 = map.getZoom()
-    const c0 = map.getCenter()
     const z1 = globeZoom(t.lat)
-    const dz = Math.max(0.5, z0 - z1)
+    const dz = Math.max(0.5, map.getZoom() - z1)
     const s1 = Math.min(2.5, (globeSpeed(ratio) * OUT_MS) / 1000 / dz)
-    const ease = (x: number) => (3 - s1) * x * x + (s1 - 2) * x ** 3
-    // Driven frame by frame instead of `easeTo` so it can wait for tiles: while the level the
-    // view has just reached is still loading, the zoom-out slows to a crawl (smoothly), then
-    // picks up again — so the street map never shows empty (black) areas on the way out.
-    const begin = performance.now()
-    let last = begin
-    let progress = 0
-    let rate = 1
-    const step = (now: number) => {
-      if (!map || !leaving) return
-      const dt = Math.min(0.05, (now - last) / 1000)
-      last = now
-      const ready = tilesLoaded() || now - begin > OUT_MAX_MS
-      rate += ((ready ? 1 : OUT_WAIT_RATE) - rate) * (1 - Math.exp(-dt * 12))
-      progress = Math.min(1, progress + (dt * 1000 * rate) / OUT_MS)
-      const k = ease(progress)
-      map.jumpTo({
-        center: [c0.lng + (t.lon - c0.lng) * k, c0.lat + (t.lat - c0.lat) * k],
-        zoom: z0 + (z1 - z0) * k,
-      })
-      if (progress < 1) outRaf = requestAnimationFrame(step)
-      else handOff()
-    }
-    outRaf = requestAnimationFrame(step)
-
-    function handOff() {
-      outRaf = 0
+    map.easeTo({
+      center: [t.lon, t.lat],
+      zoom: z1,
+      duration: OUT_MS,
+      easing: (x) => (3 - s1) * x * x + (s1 - 2) * x ** 3,
+      essential: true,
+    })
+    map.once('moveend', () => {
       if (!leaving || !map) return
       leaving = false
       shown = false
@@ -287,25 +258,6 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
         essential: true,
       })
       timer = window.setTimeout(() => setCurrent(null), FADE_MS)
-    }
-  }
-
-  let outRaf = 0
-  function cancelOut() {
-    cancelAnimationFrame(outRaf)
-    outRaf = 0
-  }
-
-  /** Vector (basemap) sources of the style, read once it has loaded. */
-  let vectorIds: string[] = []
-  function tilesLoaded(): boolean {
-    if (!map) return true
-    return vectorIds.every((id) => {
-      try {
-        return map!.isSourceLoaded(id)
-      } catch {
-        return true
-      }
     })
   }
 
@@ -386,9 +338,7 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
     const want = ctx.focusId()
     const globeAt = ctx.arrivedId()
     if (want && shown) {
-      // Already visible, or zooming out (moving between two list rows passes through "no
-      // focus" for an instant): fly to the new marker — zooming out and in again — without
-      // going through the globe.
+      // Already visible (or leaving): go straight to the new marker without the globe.
       if (want !== currentId || leaving) {
         leaving = false
         clearTimeout(timer)
@@ -439,9 +389,6 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
         if (arrived && currentId) prefetchOut(currentId)
       })
       m.once('load', () => {
-        vectorIds = Object.entries(m.getStyle()?.sources ?? {})
-          .filter(([, s]) => s.type === 'vector')
-          .map(([id]) => id)
         ready = true
         refresh()
         sync()
@@ -471,7 +418,6 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
       clearTimeout(delayTimer)
       clearTimeout(timer)
       prefetchAbort?.abort()
-      cancelOut()
       map?.remove()
       map = null
       el.remove()
