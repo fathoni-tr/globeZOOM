@@ -1,8 +1,5 @@
 
-
-https://github.com/user-attachments/assets/e349f18c-7b07-487e-8359-fbf44e9cded8
-
-
+https://github.com/user-attachments/assets/cad509bd-6e81-41f4-a98c-96711349f28e
 
 
 <p align="center">A dotted WebGL globe that zooms into a place<br/>and hands off, without a pause, to a street map.</p>
