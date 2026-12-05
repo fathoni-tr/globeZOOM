@@ -106,6 +106,8 @@ export function createLens(root: HTMLElement, options: GlobeZoomMapOptions, ctx:
     const attrib = document.createElement('p')
     attrib.className = 'gz-attrib'
     attrib.innerHTML = options.attribution ?? DEFAULT_ATTRIBUTION
+    // The lens is aria-hidden: its links stay clickable but must not take keyboard focus.
+    for (const a of attrib.querySelectorAll('a')) a.tabIndex = -1
     el.append(attrib)
   }
   root.append(el)
